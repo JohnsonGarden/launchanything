@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Activity, ArrowDownRight, ArrowRight, Blocks, Check, ChevronRight, CircleHelp,
@@ -92,6 +92,7 @@ export default function App() {
   const [monitorId, setMonitorId] = useState<string | null>(null);
   const [observation, setObservation] = useState<ProcessObservation | null>(null);
   const [monitorError, setMonitorError] = useState<string | null>(null);
+  const sampleQueue = useRef<Promise<void>>(Promise.resolve());
   const monitorEntry = state.apps.find(entry => entry.id === monitorId);
   const monitorProfile = state.profiles.find(profile => profile.id === monitorEntry?.profileId);
   const monitorKey = JSON.stringify([monitorEntry, monitorProfile, monitorId ? pids[monitorId] : null]);
@@ -101,17 +102,21 @@ export default function App() {
     if (!monitorId || !monitorEntry || !monitorProfile || view !== "apps") return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    async function sample() {
-      try {
-        const result = await api.observeProcess(monitorId!);
+    function sample() {
+      // Serialize requests even when the user switches apps while a native sample is in flight.
+      sampleQueue.current = sampleQueue.current.then(async () => {
         if (stopped) return;
-        setObservation(result);
-        timer = setTimeout(() => void sample(), 3000);
-      } catch (error) {
-        if (!stopped) { setObservation(null); setMonitorError(errorMessage(error)); }
-      }
+        try {
+          const result = await api.observeProcess(monitorId!);
+          if (stopped) return;
+          setObservation(result);
+          timer = setTimeout(sample, 3000);
+        } catch (error) {
+          if (!stopped) { setObservation(null); setMonitorError(errorMessage(error)); }
+        }
+      });
     }
-    void sample();
+    sample();
     return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); };
   }, [monitorId, monitorKey, view]);
   useEffect(() => { if (view !== "apps") setMonitorId(null); }, [view]);

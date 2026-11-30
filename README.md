@@ -81,6 +81,10 @@ INSTALLER="$(mktemp "${TMPDIR:-/tmp}/launchanything-installer.XXXXXXXX")" && cur
 
 **重要限制：** 端口 TCP 连通、进程成功启动，都**不能证明应用全部网络流量经过代理**。LaunchAnything 不是 VPN、网络过滤器或强制透明代理，也不会安装网络扩展或修改全局代理。
 
+## v0.2.0 开发分支：诊断预览（尚未发布）
+
+在开发分支中，代理卡片可主动请求 Cloudflare 出口 IP/地区；启动应用后可手动开启单应用 TCP 监控，查看已验证启动进程及同用户子进程的采样连接、环境变量匹配状态和疑似绕行。监控只在当前会话内保留最近一次采样，不拦截流量，也不代表无 DNS/UDP 泄漏。尚待完整 CI 和真机验收，不保证 Gemini 等应用兼容。技术路线及验收见 [P1 ADR](docs/adr/006-unsigned-routing-feasibility.md)。
+
 ## 开发者：从源码运行
 
 以下内容仅面向贡献者或需要自定义开发的用户；普通用户不需要安装开发工具。

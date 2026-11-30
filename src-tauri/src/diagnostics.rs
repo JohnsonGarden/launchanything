@@ -239,3 +239,63 @@ mod observation_tests {
         assert_eq!(classify_remote("invalid", &profile), "unknown");
     }
 }
+
+
+// Local fake proxies exercise negotiation failure without reaching the public probe endpoint.
+#[cfg(all(test, target_os = "macos"))]
+mod negotiation_tests {
+    use super::*;
+    use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, time::Duration};
+
+    fn fixture(scheme: ProxyScheme, handler: impl FnOnce(TcpStream) + Send + 'static) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut profile = crate::model::AppState::default().profiles.remove(0);
+        profile.port = listener.local_addr().unwrap().port();
+        profile.scheme = scheme;
+        let worker = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline =>
+                        std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("Expected local proxy connection: {e}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+            handler(stream);
+        });
+        let result = probe(&profile);
+        worker.join().unwrap();
+        assert!(matches!(result, Err(ref e) if e.contains("No direct fallback")));
+    }
+
+    #[test]
+    fn http_connect_rejection_never_falls_back() {
+        fixture(ProxyScheme::Http, |mut stream| {
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(String::from_utf8_lossy(&request).starts_with("CONNECT www.cloudflare.com:443 HTTP/"));
+            stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+    }
+
+    #[test]
+    fn socks5_rejection_never_falls_back() {
+        fixture(ProxyScheme::Socks5, |mut stream| {
+            let mut hello = [0u8; 2];
+            stream.read_exact(&mut hello).unwrap();
+            assert_eq!(hello[0], 5);
+            let mut methods = vec![0u8; hello[1] as usize];
+            stream.read_exact(&mut methods).unwrap();
+            assert!(methods.contains(&0));
+            stream.write_all(&[5, 255]).unwrap();
+        });
+    }
+}
