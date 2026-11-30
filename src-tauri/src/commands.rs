@@ -71,7 +71,7 @@ pub fn test_proxy(profile: ProxyProfile) -> Result<ProxyCheck, String> {
 }
 
 #[tauri::command]
-pub fn launch_app(id: String, app: AppHandle, store: State<'_, AppStore>) -> Result<LaunchResult, String> {
+pub fn launch_app(id: String, app: AppHandle, store: State<'_, AppStore>, registry: State<'_, crate::diagnostics::LaunchRegistry>) -> Result<LaunchResult, String> {
     let snapshot = store.snapshot()?;
     let entry = snapshot.apps.iter().find(|item| item.id == id)
         .ok_or("Application not found.")?;
@@ -82,5 +82,25 @@ pub fn launch_app(id: String, app: AppHandle, store: State<'_, AppStore>) -> Res
     if !check.reachable {
         return Err("Proxy port is unreachable. Launch cancelled to avoid a direct connection.".into());
     }
-    launch(&app, entry, profile)
+    let result = launch(&app, entry, profile)?;
+    if let Ok(mut sessions) = registry.0.lock() {
+        sessions.remove(&id);
+        if let Ok(identity) = crate::diagnostics::capture(result.pid, entry, profile) { sessions.insert(id, identity); }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn probe_egress(profile: ProxyProfile) -> Result<crate::diagnostics::EgressProbe, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::diagnostics::probe(&profile))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn observe_process(id: String, store: State<'_, AppStore>, registry: State<'_, crate::diagnostics::LaunchRegistry>) -> Result<crate::diagnostics::ProcessObservation, String> {
+    let identity = registry.0.lock().map_err(|_| "Diagnostics unavailable.")?.get(&id).cloned().ok_or("No verified launch in this session. Relaunch to inspect.")?;
+    let state = store.snapshot()?;
+    let entry = state.apps.into_iter().find(|a| a.id == id).ok_or("Application not found.")?;
+    let profile = state.profiles.into_iter().find(|p| p.id == entry.profile_id).ok_or("Proxy profile not found.")?;
+    tauri::async_runtime::spawn_blocking(move || crate::diagnostics::observe(&identity, &entry, &profile)).await.map_err(|e| e.to_string())?
 }

@@ -1,4 +1,5 @@
 mod commands;
+mod diagnostics;
 mod launch;
 mod model;
 mod proxy;
@@ -14,6 +15,7 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             let store = store::AppStore::new(dir).map_err(std::io::Error::other)?;
             app.manage(store);
+            app.manage(diagnostics::LaunchRegistry::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -23,6 +25,8 @@ pub fn run() {
             commands::save_app,
             commands::delete_app,
             commands::test_proxy,
+            commands::probe_egress,
+            commands::observe_process,
             commands::launch_app,
         ])
         .run(tauri::generate_context!())

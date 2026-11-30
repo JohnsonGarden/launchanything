@@ -172,3 +172,18 @@ describe("guarded unsigned dual Mac public Preview 3", () => {
     assert.ok(preview3Notes.includes("Moonlit Ink"));
   });
 });
+
+
+describe("internal preview artifact contract", () => {
+  it("keeps all version sources aligned and config identity unchanged", () => {
+    const cargo = read("../src-tauri/Cargo.toml");
+    assert.ok(cargo.includes('version = "' + pkg.version + '"'));
+    assert.equal(conf.identifier, "dev.johnsongarden.launchanything");
+    assert.equal(pkg.version, conf.version);
+  });
+  it("names the artifact from the verified version and verifies the disk image", () => {
+    assert.match(previewWorkflow, /steps\.version\.outputs\.version/);
+    assert.match(previewWorkflow, /hdiutil verify/);
+    assert.match(previewWorkflow, /contents: read/);
+  });
+});

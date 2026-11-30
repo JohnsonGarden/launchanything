@@ -81,6 +81,10 @@ GitHub Actions downloads require a GitHub account, and current artifact retentio
 
 **Limitations:** A reachable TCP port and a successfully started process do **not** prove that all application traffic uses the configured proxy. LaunchAnything is not a VPN, firewall, transparent proxy or traffic interception system, and it does not change global proxy settings or install a network extension.
 
+## v0.2.0 development branch: diagnostics preview (unreleased)
+
+The development branch adds an explicit Cloudflare egress IP/country probe and an opt-in single-app TCP monitor for a verified launched process and its same-user descendants. It reports environment status and possible bypass; it stores only the latest sample in memory and does not intercept traffic or prove DNS/UDP safety. Full CI and physical Mac acceptance are pending; Gemini compatibility is not claimed. See the [P1 ADR](docs/adr/006-unsigned-routing-feasibility.md).
+
 ## Developers: run from source
 
 This section is for contributors. **Apple Silicon developer testers can use the unsigned downloadable Pre-release; ordinary users should prefer a future signed/notarized Stable Release.**
