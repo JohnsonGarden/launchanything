@@ -57,71 +57,185 @@ mod tests {
     }
 }
 
+
+use std::collections::{BTreeMap, BTreeSet};
+use crate::model::AppEntry;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcessRow { pid: i32, ppid: i32, uid: u32, started: String }
+
+fn parse_processes(text: &str) -> BTreeMap<i32, ProcessRow> {
+    text.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse().ok()?;
+        let ppid = fields.next()?.parse().ok()?;
+        let uid = fields.next()?.parse().ok()?;
+        let started = fields.collect::<Vec<_>>().join(" ");
+        if started.split_whitespace().count() != 5 || pid <= 0 { return None; }
+        Some((pid, ProcessRow { pid, ppid, uid, started }))
+    }).collect()
+}
+
+fn descendants(rows: &BTreeMap<i32, ProcessRow>, root: i32) -> Vec<i32> {
+    let Some(base) = rows.get(&root) else { return vec![]; };
+    let mut seen = BTreeSet::from([root]);
+    loop {
+        let next: Vec<_> = rows.values().filter(|r| r.uid == base.uid &&
+            seen.contains(&r.ppid) && !seen.contains(&r.pid)).map(|r| r.pid).collect();
+        if next.is_empty() { break; }
+        seen.extend(next);
+    }
+    let mut result = vec![root];
+    result.extend(seen.into_iter().filter(|pid| *pid != root));
+    result
+}
+
+#[derive(Clone, Debug)]
+pub struct LaunchIdentity { pid: i32, started: String, uid: u32, path: String, profile: String, mode: crate::model::LaunchMode }
+#[derive(Default)]
+pub struct LaunchRegistry(pub std::sync::Mutex<BTreeMap<String, LaunchIdentity>>);
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessObservation {
-    pub proxy_environment_matches: bool,
-    pub observed_connections: Vec<String>,
+    pub environment_status: &'static str,
+    pub observed_connections: Vec<ConnectionObservation>,
+    pub inspected_pids: Vec<i32>,
     pub suspected_bypass: bool,
+    pub coverage_limited: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionObservation { pid: i32, remote: String, classification: &'static str }
+
+fn classify_remote(remote: &str, profile: &ProxyProfile) -> &'static str {
+    let Ok(addr) = remote.parse::<std::net::SocketAddr>() else { return "unknown"; };
+    let host = profile.host.trim().trim_matches(['[', ']']);
+    if host.parse::<std::net::IpAddr>().ok() == Some(addr.ip()) && addr.port() == profile.port {
+        return "configuredProxy";
+    }
+    if host.eq_ignore_ascii_case("localhost") && addr.ip().is_loopback() && addr.port() == profile.port {
+        return "configuredProxy";
+    }
+    if addr.ip().is_loopback() { return "otherLoopback"; }
+    if host.parse::<std::net::IpAddr>().is_err() && !host.eq_ignore_ascii_case("localhost") {
+        return "unknown"; // do not resolve hostnames or assume a remote proxy is bypass
+    }
+    "possibleBypass"
+}
+
+fn parse_sockets(text: &str, allowed: &BTreeSet<i32>, profile: &ProxyProfile) -> Vec<ConnectionObservation> {
+    let mut pid = None;
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix('p') { pid = p.parse::<i32>().ok(); }
+        else if let Some(remote) = line.strip_prefix('n').and_then(|s| s.split_once("->").map(|(_, r)| r)) {
+            if let Some(p) = pid.filter(|p| allowed.contains(p)) {
+                if seen.insert((p, remote.to_owned())) {
+                    result.push(ConnectionObservation { pid: p, remote: remote.into(), classification: classify_remote(remote, profile) });
+                }
+            }
+        }
+    }
+    result
 }
 
 #[cfg(target_os = "macos")]
-pub fn observe(pid: i32, entry: &crate::model::AppEntry, profile: &ProxyProfile) -> Result<ProcessObservation, String> {
-    if pid <= 0 { return Err("Invalid PID.".into()); }
-    // Check executable path before inspecting; do not expose the environment.
-    let process = Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "comm="])
+fn process_table() -> Result<BTreeMap<i32, ProcessRow>, String> {
+    let out = Command::new("/bin/ps").env("LC_ALL", "C").args(["-ax", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "lstart="])
+        .output().map_err(|_| "Process table unavailable.")?;
+    if !out.status.success() { return Err("Process table unavailable.".into()); }
+    Ok(parse_processes(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(target_os = "macos")]
+fn verify_bundle(pid: i32, entry: &AppEntry) -> Result<String, String> {
+    let out = Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "comm="])
         .output().map_err(|_| "Process inspection unavailable.")?;
-    let executable = String::from_utf8_lossy(&process.stdout);
     let path = std::fs::canonicalize(&entry.app_path).map_err(|_| "Application missing.")?;
-    let prefix = format!("{}/Contents/", path.display());
-    if !process.status.success() || !executable.trim().starts_with(&prefix) {
-        return Err("Process is no longer the selected app; relaunch to inspect.".into());
+    let exe = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || !exe.trim().starts_with(&format!("{}/Contents/", path.display())) {
+        return Err("Process no longer matches selected app. Relaunch to inspect.".into());
     }
-    let env = Command::new("/bin/ps").args(["eww", "-p", &pid.to_string(), "-o", "command="])
-        .output().map_err(|_| "Environment inspection unavailable.")?;
-    if !env.status.success() { return Err("Environment inspection failed.".into()); }
-    let text = String::from_utf8_lossy(&env.stdout);
-    let plan = crate::proxy::build_launch_plan(profile, &entry.mode)?;
-    let matches = !plan.environment.is_empty() && plan.environment.iter()
-        .all(|(key, value)| text.split_whitespace().any(|part| part == format!("{key}={value}")));
-    let sockets = Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"])
-        .output().map_err(|_| "Socket inspection unavailable.")?;
-    // lsof exits 1 on no matches; never treat no samples as a clean bill of health.
-    if !sockets.status.success() && (!sockets.stderr.is_empty() || sockets.status.code() != Some(1)) {
-        return Err("Socket inspection failed.".into());
-    }
-    let connections: Vec<String> = String::from_utf8_lossy(&sockets.stdout).lines()
-        .filter_map(|line| line.strip_prefix('n'))
-        .filter_map(|line| line.split_once("->").map(|(_, remote)| remote.to_owned()))
-        .collect();
-    let bypass = connections.iter().any(|remote| suspected_remote(remote, profile));
-    Ok(ProcessObservation { proxy_environment_matches: matches, observed_connections: connections, suspected_bypass: bypass })
+    Ok(path.to_string_lossy().into_owned())
 }
 
-fn suspected_remote(remote: &str, profile: &ProxyProfile) -> bool {
-    let Ok(addr) = remote.parse::<std::net::SocketAddr>() else { return false };
-    if addr.ip().is_loopback() { return false; }
-    if let Ok(proxy_ip) = profile.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        if addr.ip() == proxy_ip && addr.port() == profile.port { return false; }
-    }
-    // Conservative: flag non-loopback TCP endpoints, not proven public IP leaks.
-    true
+#[cfg(target_os = "macos")]
+pub fn capture(pid: i32, entry: &AppEntry, profile: &ProxyProfile) -> Result<LaunchIdentity, String> {
+    let path = verify_bundle(pid, entry)?;
+    let rows = process_table()?;
+    let row = rows.get(&pid).ok_or("Launched process has exited.")?;
+    Ok(LaunchIdentity { pid, started: row.started.clone(), uid: row.uid, path,
+        profile: serde_json::to_string(profile).map_err(|_| "Invalid profile.")?, mode: entry.mode.clone() })
 }
-
 #[cfg(not(target_os = "macos"))]
-pub fn observe(_: i32, _: &crate::model::AppEntry, _: &ProxyProfile) -> Result<ProcessObservation, String> {
-    Err("Process observation requires macOS.".into())
+pub fn capture(_: i32, _: &AppEntry, _: &ProxyProfile) -> Result<LaunchIdentity, String> { Err("Requires macOS.".into()) }
+
+#[cfg(target_os = "macos")]
+pub fn observe(identity: &LaunchIdentity, entry: &AppEntry, profile: &ProxyProfile) -> Result<ProcessObservation, String> {
+    let pid = identity.pid;
+    if verify_bundle(pid, entry)? != identity.path || entry.mode != identity.mode ||
+        serde_json::to_string(profile).map_err(|_| "Invalid profile.")? != identity.profile {
+        return Err("App or proxy settings changed. Relaunch to inspect.".into());
+    }
+    let before = process_table()?;
+    let root = before.get(&pid).ok_or("App exited. Relaunch to inspect.")?;
+    if root.started != identity.started || root.uid != identity.uid { return Err("Process identity changed. Relaunch to inspect.".into()); }
+    let plan = crate::proxy::build_launch_plan(profile, &entry.mode)?;
+    let environment_status = if plan.environment.is_empty() { "notApplicable" } else {
+        let env = Command::new("/bin/ps").args(["eww", "-p", &pid.to_string(), "-o", "command="]).output();
+        match env {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if plan.environment.iter().all(|(k,v)| text.split_whitespace().any(|part| part == format!("{k}={v}"))) {
+                    "matches"
+                } else { "unverified" }
+            },
+            _ => "unverified",
+        }
+    };
+    let mut pids = descendants(&before, pid);
+    let capped = pids.len() > 64;
+    pids.truncate(64);
+    let list = pids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+    let sockets = Command::new("/usr/sbin/lsof").args(["-b", "-nP", "-a", "-p", &list, "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"])
+        .output().map_err(|_| "Socket inspection unavailable.")?;
+    if !sockets.status.success() && sockets.status.code() != Some(1) { return Err("Socket inspection failed.".into()); }
+    let after = process_table()?;
+    if after.get(&pid) != Some(root) || verify_bundle(pid, entry)? != identity.path {
+        return Err("Process changed during inspection. Relaunch to inspect.".into());
+    }
+    let allowed: BTreeSet<_> = pids.iter().copied().filter(|p| before.get(p) == after.get(p) && after.contains_key(p)).collect();
+    let observed_connections = parse_sockets(&String::from_utf8_lossy(&sockets.stdout), &allowed, profile);
+    let suspected_bypass = observed_connections.iter().any(|c| c.classification == "possibleBypass");
+    let coverage_limited = capped || allowed.len() != pids.len() || !sockets.stderr.is_empty() || !sockets.status.success();
+    Ok(ProcessObservation { environment_status, observed_connections, inspected_pids: allowed.into_iter().collect(), suspected_bypass, coverage_limited })
 }
+#[cfg(not(target_os = "macos"))]
+pub fn observe(_: &LaunchIdentity, _: &AppEntry, _: &ProxyProfile) -> Result<ProcessObservation, String> { Err("Requires macOS.".into()) }
 
 #[cfg(test)]
 mod observation_tests {
     use super::*;
     #[test]
-    fn distinguishes_loopback_from_possible_bypass() {
-        let profile = crate::model::AppState::default().profiles.remove(0);
-        assert!(!suspected_remote("127.0.0.1:7890", &profile));
-        assert!(!suspected_remote("[::1]:7890", &profile));
-        assert!(suspected_remote("192.0.2.1:443", &profile));
-        assert!(!suspected_remote("unknown", &profile));
+    fn descendants_exclude_other_users_and_unrelated_processes() {
+        let rows = parse_processes("10 1 501 Sun Nov 29 12:00:00 2026\n11 10 501 Sun Nov 29 12:00:01 2026\n12 11 501 Sun Nov 29 12:00:02 2026\n13 10 0 Sun Nov 29 12:00:03 2026\n14 1 501 Sun Nov 29 12:00:04 2026\nbad");
+        assert_eq!(descendants(&rows, 10), vec![10,11,12]);
+        assert!(descendants(&rows, 99).is_empty());
+    }
+    #[test]
+    fn classifies_only_exact_proxy_endpoint_and_scopes_socket_records() {
+        let mut profile = crate::model::AppState::default().profiles.remove(0);
+        let allowed = BTreeSet::from([10,11]);
+        let rows = parse_sockets("p10\nn127.0.0.1:10000->127.0.0.1:7890\nn127.0.0.1:10000->127.0.0.1:7890\np11\nn[::1]:4000->[::1]:9000\nn10.0.0.1:3000->192.0.2.1:443\np99\nn10.0.0.1:3000->192.0.2.2:443", &allowed, &profile);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].classification, "configuredProxy");
+        assert_eq!(rows[1].classification, "otherLoopback");
+        assert_eq!(rows[2].classification, "possibleBypass");
+        profile.host = "proxy.example".into();
+        assert_eq!(classify_remote("192.0.2.1:443", &profile), "unknown");
+        assert_eq!(classify_remote("invalid", &profile), "unknown");
     }
 }

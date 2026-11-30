@@ -5,7 +5,7 @@ import {
   Command, ExternalLink, Globe2, LayoutGrid, LoaderCircle, LockKeyhole,
   Pencil, Play, Plus, Radio, Search, Settings2, ShieldCheck, Sparkles, Trash2, Waypoints,
 } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, type ProcessObservation } from "@/lib/api";
 import { isNativeBridgeUnavailableError } from "@/lib/nativeBridge";
 import type { AppEntry, AppState, ProxyProfile } from "@/lib/models";
 import { displayEndpoint } from "@/lib/validation";
@@ -59,7 +59,7 @@ export default function App() {
   const filteredApps = state.apps.filter((app) => `${app.name} ${app.appPath} ${profileById.get(app.profileId)?.name ?? ""}`.toLowerCase().includes(query.toLowerCase()));
   const filteredProfiles = state.profiles.filter((profile) => `${profile.name} ${profile.host} ${profile.port}`.toLowerCase().includes(query.toLowerCase()));
 
-  async function mutate(work: () => Promise<AppState>) { setState(await work()); }
+  async function mutate(work: () => Promise<AppState>) { setMonitorId(null); setState(await work()); }
   async function removeApp(entry: AppEntry) {
     if (!window.confirm(t("apps.removeConfirm", { name: entry.name }))) return;
     try { await mutate(() => api.deleteApp(entry.id)); toast.success(t("apps.removed")); } catch (error) { toast.error(errorMessage(error)); }
@@ -69,6 +69,7 @@ export default function App() {
     try { await mutate(() => api.deleteProfile(profile.id)); toast.success(t("proxy.removed")); } catch (error) { toast.error(errorMessage(error)); }
   }
   async function launch(entry: AppEntry) {
+    setMonitorId(null);
     setLaunching(entry.id);
     try {
       const result = await api.launchApp(entry.id);
@@ -88,16 +89,35 @@ export default function App() {
     finally { setChecking(null); }
   }
 
-  async function observeApp(entry: AppEntry) {
-    const zh = locale === "zh-CN";
-    try {
-      const result = await api.observeProcess(entry.id, pids[entry.id]);
-      const message = (zh ? "环境匹配：" : "Environment match: ") + String(result.proxyEnvironmentMatches) + "\n" +
-        (zh ? "TCP 快照（非回环连接可能绕行，不含子进程、UDP 或短连接）：" : "TCP snapshot (non-loopback may bypass; excludes helpers, UDP and brief flows): ") + "\n" +
-        (result.observedConnections.join("\n") || (zh ? "未观察到连接，不能证明无绕行" : "No observed connections; not proof of routing"));
-      window.alert(message);
-      if (result.suspectedBypass) toast.warning(zh ? "观察到疑似绕行连接" : "Possible proxy bypass observed");
-    } catch (error) { toast.error(errorMessage(error)); }
+  const [monitorId, setMonitorId] = useState<string | null>(null);
+  const [observation, setObservation] = useState<ProcessObservation | null>(null);
+  const [monitorError, setMonitorError] = useState<string | null>(null);
+  const monitorEntry = state.apps.find(entry => entry.id === monitorId);
+  const monitorProfile = state.profiles.find(profile => profile.id === monitorEntry?.profileId);
+  const monitorKey = JSON.stringify([monitorEntry, monitorProfile, monitorId ? pids[monitorId] : null]);
+  useEffect(() => {
+    setObservation(null);
+    setMonitorError(null);
+    if (!monitorId || !monitorEntry || !monitorProfile || view !== "apps") return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function sample() {
+      try {
+        const result = await api.observeProcess(monitorId!);
+        if (stopped) return;
+        setObservation(result);
+        timer = setTimeout(() => void sample(), 3000);
+      } catch (error) {
+        if (!stopped) { setObservation(null); setMonitorError(errorMessage(error)); }
+      }
+    }
+    void sample();
+    return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); };
+  }, [monitorId, monitorKey, view]);
+  useEffect(() => { if (view !== "apps") setMonitorId(null); }, [view]);
+
+  function observeApp(entry: AppEntry) {
+    setMonitorId(old => old === entry.id ? null : entry.id);
   }
   async function probeEgress(profile: ProxyProfile) {
     const zh = locale === "zh-CN";
@@ -156,9 +176,19 @@ export default function App() {
               <div className="min-w-0 flex-1"><div className="truncate text-[13px] font-semibold text-[var(--foreground)]">{entry.name}</div><div className="mt-1 truncate text-[11px] text-[var(--soft-foreground)]" title={entry.appPath}>{entry.appPath}</div></div>
               <div className="hidden min-w-[155px] max-w-[200px] shrink-0 md:block"><div className="truncate text-[12px] font-medium text-[var(--muted-foreground)]">{profile?.name ?? t("apps.missingProfile")}</div><div className="mt-1 truncate font-mono text-[10px] text-[var(--faint-foreground)]">{profile ? displayEndpoint(profile) : "—"}</div></div>
               <Badge className="hidden min-w-[110px] justify-center xl:inline-flex">{t(`mode.${entry.mode}`)}</Badge>
-              <div className="ml-2 flex shrink-0 items-center gap-1">{pids[entry.id] && <Button variant="ghost" size="icon" title="Inspect connections / 检查连接" aria-label="Inspect connections / 检查连接" onClick={() => void observeApp(entry)}><Activity size={15}/></Button>}<Button variant="ghost" size="icon" title={t("apps.edit")} aria-label={t("apps.editNamed", { name: entry.name })} onClick={() => showAppEditor(entry)}><Pencil size={15}/></Button><Button variant="ghost" size="icon" title={t("apps.remove")} aria-label={t("apps.removeNamed", { name: entry.name })} onClick={() => void removeApp(entry)}><Trash2 size={15}/></Button><Button size="sm" className="ml-2" disabled={launching === entry.id} onClick={() => void launch(entry)}>{launching === entry.id ? <LoaderCircle size={13} className="animate-spin"/> : <Play size={13} fill="currentColor"/>} {t("apps.launch")}</Button></div>
+              <div className="ml-2 flex shrink-0 items-center gap-1">{pids[entry.id] && <Button variant="ghost" size="icon" title="Monitor connections / 连接监控" aria-label="Monitor connections / 连接监控" aria-pressed={monitorId === entry.id} onClick={() => observeApp(entry)}><Activity size={15}/></Button>}<Button variant="ghost" size="icon" title={t("apps.edit")} aria-label={t("apps.editNamed", { name: entry.name })} onClick={() => showAppEditor(entry)}><Pencil size={15}/></Button><Button variant="ghost" size="icon" title={t("apps.remove")} aria-label={t("apps.removeNamed", { name: entry.name })} onClick={() => void removeApp(entry)}><Trash2 size={15}/></Button><Button size="sm" className="ml-2" disabled={launching === entry.id} onClick={() => void launch(entry)}>{launching === entry.id ? <LoaderCircle size={13} className="animate-spin"/> : <Play size={13} fill="currentColor"/>} {t("apps.launch")}</Button></div>
             </div>;
           })}</div> : <Empty title={state.apps.length && query ? t("apps.emptySearch") : t("apps.emptyTitle")} description={state.apps.length && query ? t("apps.emptySearchDetail") : t("apps.emptyDetail")} action={state.apps.length && query ? t("apps.clearSearch") : t("apps.addFirst")} onClick={() => state.apps.length && query ? setQuery("") : showAppEditor()}/>} 
+          {monitorId && monitorEntry && <section aria-label={locale === "zh-CN" ? "连接监控" : "Connection monitoring"} className="mb-4 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs">
+            <div className="flex items-center justify-between gap-2"><strong>{monitorEntry.name} · {locale === "zh-CN" ? "连接监控（3 秒采样）" : "Connection monitor (3s sampling)"}</strong><Button size="sm" variant="secondary" onClick={() => setMonitorId(null)}>{locale === "zh-CN" ? "停止" : "Stop"}</Button></div>
+            <p className="mt-2 text-[var(--muted-foreground)]">{locale === "zh-CN" ? "仅观察 TCP 快照及同用户子进程；不覆盖已脱离的 Helper、UDP、DNS 或短连接。疑似绕行可能是有意直连；无样本不代表安全。" : "TCP snapshots and same-user descendants only; detached helpers, UDP, DNS and brief connections may be missed. Possible bypass may be intentional; no samples do not prove safety."}</p>
+            {monitorError ? <p role="alert" className="mt-2 text-[var(--destructive)]">{monitorError}</p> : !observation ? <p className="mt-2">{locale === "zh-CN" ? "正在采样…" : "Sampling…"}</p> : <>
+              <p className="mt-2">{locale === "zh-CN" ? "环境变量：" : "Environment: "}{({matches: locale === "zh-CN" ? "匹配" : "Matches", notApplicable: locale === "zh-CN" ? "不适用" : "Not applicable", unverified: locale === "zh-CN" ? "未验证" : "Unverified"})[observation.environmentStatus]} · PID: {observation.inspectedPids.join(", ")}</p>
+              {observation.coverageLimited && <p className="mt-1">{locale === "zh-CN" ? "本次采样覆盖受限" : "Limited sample coverage"}</p>}
+              {observation.suspectedBypass && <p role="status" className="mt-1 font-semibold text-[var(--destructive)]">{locale === "zh-CN" ? "发现疑似绕行" : "Possible bypass observed"}</p>}
+              <div className="mt-2 max-h-44 overflow-auto font-mono">{observation.observedConnections.length ? observation.observedConnections.map(c => <div key={c.pid + ":" + c.remote} className="break-all py-1">{c.pid} · {c.remote} · {({configuredProxy: locale === "zh-CN" ? "配置代理端点" : "Configured proxy endpoint", otherLoopback: locale === "zh-CN" ? "其他回环" : "Other loopback", possibleBypass: locale === "zh-CN" ? "疑似绕行" : "Possible bypass", unknown: locale === "zh-CN" ? "未知" : "Unknown"})[c.classification]}</div>) : <p>{locale === "zh-CN" ? "暂无连接样本" : "No connection samples"}</p>}</div>
+            </>}
+          </section>}
           <div className="help-strip"><div className="help-strip-icon"><Activity size={18}/></div><div><strong>{t("apps.routingTitle")}</strong><p>{t("apps.routingDetail")}</p></div><button onClick={() => setView("about")} className="ml-auto flex shrink-0 items-center gap-1 text-[12px] font-semibold text-[var(--primary)] hover:underline">{t("common.learnMore")} <ArrowRight size={13}/></button></div>
         </>}
         {!loadError && view === "proxies" && <>
