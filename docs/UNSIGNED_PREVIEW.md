@@ -1,14 +1,14 @@
 # LaunchAnything — unsigned macOS developer preview / 未签名开发预览
 
-**Scope / 适用范围:** macOS 12+ **Apple Silicon (M1/M2/M3/M4/M5, arm64)**, v0.1.0 preview.
+**Scope / 适用范围:** macOS 12+ **Apple Silicon (M1/M2/M3/M4/M5, arm64)**, developer previews (including v0.2.0-preview.1).
 **This build is unsigned and not notarized by Apple. It is not a stable release.**
 **本构建未经 Apple Developer ID 签名和公证，不是面向普通用户的正式稳定版。**
 
 ## 下载（无需安装 Rust、Node.js 或 Xcode）
 
 1. 打开 [Developer preview workflow](https://github.com/JohnsonGarden/launchanything/actions/workflows/developer-preview.yml)。
-2. 选择成功完成的 macOS arm64 workflow run，在运行详情下方 **Artifacts** 下载 `LaunchAnything-v0.1.0-macos-arm64-UNSIGNED`。GitHub 下载 Actions artifacts 时可能需要登录账号。产物只保留 **30 天**，过期后重新运行 workflow。
-3. 解压下载的 Actions artifact ZIP，你会得到 `LaunchAnything_v0.1.0_macos_arm64_UNSIGNED.dmg`、`LaunchAnything_v0.1.0_macos_arm64_UNSIGNED_app.zip`、`SHA256SUMS.txt`、`BUILD_INFO.txt`。这两种安装包是**二选一**，正常安装建议使用 DMG。
+2. 选择成功完成的 macOS arm64 workflow run，在运行详情下方 **Artifacts** 下载 `LaunchAnything-v<VERSION>-macos-arm64-UNSIGNED`。GitHub 下载 Actions artifacts 时可能需要登录账号。产物只保留 **30 天**，过期后重新运行 workflow。
+3. 解压下载的 Actions artifact ZIP，你会得到 `LaunchAnything_v<VERSION>_macos_arm64_UNSIGNED.dmg`、`LaunchAnything_v<VERSION>_macos_arm64_UNSIGNED_app.zip`、`SHA256SUMS.txt`、`BUILD_INFO.txt`。这两种安装包是**二选一**，正常安装建议使用 DMG。
 4. 在四个文件所在目录打开终端，核对：
 
    ```bash
@@ -41,9 +41,15 @@
 
 ## English — Developer installation notes
 
-1. Visit [macOS unsigned preview Actions](https://github.com/JohnsonGarden/launchanything/actions/workflows/developer-preview.yml), open a successful run, and download the `LaunchAnything-v0.1.0-macos-arm64-UNSIGNED` artifact (GitHub login may be required; 30-day retention).
+1. Visit [macOS unsigned preview Actions](https://github.com/JohnsonGarden/launchanything/actions/workflows/developer-preview.yml), open a successful run, and download the `LaunchAnything-v<VERSION>-macos-arm64-UNSIGNED` artifact (GitHub login may be required; 30-day retention).
 2. Extract the artifact ZIP. Verify `shasum -a 256 -c SHA256SUMS.txt`, inspect `BUILD_INFO.txt` and open the DMG, then drag the app into Applications.
 3. Attempt to open the app normally. If macOS blocks it **only because the developer is unidentified / the app is not notarized**, go to **System Settings → Privacy & Security → Open Anyway**, then confirm. This makes a one-app exception without disabling security globally. Stop if macOS instead reports malicious or damaged software.
 4. Test local proxy settings, persistence, app launch, and real traffic against a controlled target. Never infer that all traffic is proxied merely from a successful launch.
 
 **No paid Apple signing is used; this is an unsigned development artifact, not a public stable release.** Do not globally turn off Gatekeeper or bypass quarantine. The release-draft workflow for future signed builds remains separate.
+
+## v0.2.0-preview.1 内测验收 / Internal acceptance
+- Quit LaunchAnything and back up its existing app bundle and config directory before replacing it. The bundle ID dev.johnsongarden.launchanything and state schema 1 are unchanged. Do not delete settings or run both copies at once.
+- Verify checksums, build SHA, arm64 and version. Confirm old apps, profiles, theme and language are preserved across restart; test editing and restoring one disposable profile.
+- With TUN and system proxy off, use the selected profile's exit probe, then launch Gemini, ChatGPT and Antigravity separately. Compare the 3-second TCP monitor with the proxy client's own logs; exercise Gemini login, model list, conversation, restart and refresh. Validate corporate DNS and unrelated apps. Do not treat no samples or matched environment as proof of all traffic routing.
+- Roll back by quitting the preview and restoring the prior app bundle; keep schema 1 data, restore backed-up settings only if needed. No global security changes. Record only redacted results; no private proxy credentials or account tokens.

@@ -12,6 +12,12 @@ pub struct EgressProbe {
 // Explicit user-triggered probe; fixed HTTPS endpoint, no redirects, no shell.
 // curl validates TLS and performs HTTP CONNECT or SOCKS5 remote-DNS negotiation.
 pub fn probe(profile: &ProxyProfile) -> Result<EgressProbe, String> {
+    probe_with_endpoint(profile, "https://www.cloudflare.com/cdn-cgi/trace", None, "12")
+}
+
+// Production always calls the fixed HTTPS endpoint above. The test-only callers use
+// a loopback TLS origin and an ephemeral CA; certificate verification stays enabled.
+fn probe_with_endpoint(profile: &ProxyProfile, endpoint: &str, ca: Option<&std::path::Path>, timeout: &str) -> Result<EgressProbe, String> {
     validate_profile(profile)?;
     let host = profile.host.trim();
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -19,11 +25,12 @@ pub fn probe(profile: &ProxyProfile) -> Result<EgressProbe, String> {
     } else { host.to_owned() };
     let scheme = match profile.scheme { ProxyScheme::Http => "http", ProxyScheme::Socks5 => "socks5h" };
     let proxy = format!("{scheme}://{host}:{}", profile.port);
-    let output = Command::new("/usr/bin/curl")
-        .args(["-q", "--silent", "--show-error", "--fail", "--connect-timeout", "5",
-            "--max-time", "12", "--max-filesize", "16384", "--proxy", &proxy,
-            "--noproxy", "", "--proto", "=https", "https://www.cloudflare.com/cdn-cgi/trace"])
-        .output().map_err(|_| "Unable to run system curl.".to_string())?;
+    let mut command = Command::new("/usr/bin/curl");
+    command.args(["-q", "--silent", "--show-error", "--fail", "--connect-timeout", "5",
+            "--max-time", timeout, "--max-filesize", "16384", "--proxy", &proxy,
+            "--noproxy", "", "--proto", "=https"]);
+    if let Some(ca) = ca { command.arg("--cacert").arg(ca); }
+    let output = command.arg(endpoint).output().map_err(|_| "Unable to run system curl.".to_string())?;
     if !output.status.success() {
         return Err(format!("Proxy TLS probe failed (curl exit {}). No direct fallback.", output.status.code().unwrap_or(-1)));
     }
@@ -297,5 +304,68 @@ mod negotiation_tests {
             assert!(methods.contains(&0));
             stream.write_all(&[5, 255]).unwrap();
         });
+    }
+}
+
+
+#[cfg(all(test, target_os = "macos"))]
+mod preview_tls_tests {
+    use super::*;
+    use std::{io::{BufRead, BufReader}, net::TcpListener, process::{Child, Stdio}, time::Duration};
+    struct Fixture { child: Child, dir: std::path::PathBuf, endpoint: String, http: u16, socks: u16 }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    impl Fixture {
+        fn start() -> Self {
+            let dir = std::env::temp_dir().join(format!("launchanything-tls-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            std::fs::create_dir(&dir).unwrap();
+            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/proxy-tls-fixture.mjs");
+            let child = Command::new("node").arg(script).arg(&dir).stdout(Stdio::piped()).spawn().unwrap();
+            let mut fixture = Self { child, dir, endpoint: String::new(), http: 0, socks: 0 };
+            let mut ready = String::new();
+            BufReader::new(fixture.child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+            let data: serde_json::Value = serde_json::from_str(&ready).expect("TLS fixture ready");
+            let origin = data["origin"].as_u64().unwrap();
+            fixture.endpoint = format!("https://localhost:{origin}/trace");
+            fixture.http = data["http"].as_u64().unwrap() as u16;
+            fixture.socks = data["socks"].as_u64().unwrap() as u16;
+            fixture
+        }
+    }
+    #[test]
+    fn trusted_tls_trace_through_both_proxy_protocols() {
+        let fixture = Fixture::start();
+        let mut profile = crate::model::AppState::default().profiles.remove(0);
+        for (scheme, port) in [(ProxyScheme::Http, fixture.http), (ProxyScheme::Socks5, fixture.socks)] {
+            profile.scheme = scheme;
+            profile.port = port;
+            let result = probe_with_endpoint(&profile, &fixture.endpoint, Some(&fixture.dir.join("cert.pem")), "5").unwrap();
+            assert_eq!(result.ip, "192.0.2.44");
+            assert_eq!(result.country, "US");
+        }
+        // The origin is reachable, so a direct fallback would falsely succeed.
+        // A dead proxy must instead fail explicitly, even with a trusted origin.
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        profile.port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let err = probe_with_endpoint(&profile, &fixture.endpoint, Some(&fixture.dir.join("cert.pem")), "3").err().unwrap();
+        assert!(err.contains("No direct fallback"));
+        // A listening proxy that never responds must time out rather than bypass.
+        let stalled = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        profile.port = stalled.local_addr().unwrap().port();
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = stalled.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(2600));
+            drop(stream);
+        });
+        let result = probe_with_endpoint(&profile, &fixture.endpoint, Some(&fixture.dir.join("cert.pem")), "2");
+        worker.join().unwrap();
+        assert!(matches!(result, Err(ref e) if e.contains("curl exit 28") && e.contains("No direct fallback")));
     }
 }

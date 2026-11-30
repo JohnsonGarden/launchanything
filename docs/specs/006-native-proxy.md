@@ -17,3 +17,8 @@ Disable/uninstall extension via supported macOS APIs; use 0.1.0 or existing laun
 - P0: distinguish requested environment match, not applicable (Chromium-only), and unverified; do not imply a matching environment proves routing. Only the selected proxy endpoint is positive evidence, other loopback is ambiguous; non-loopback TCP may be intentional bypass. No DNS lookup for monitoring or raw environment output.
 - P1: opt-in single-app sampling every 3 seconds after the previous request finishes; no concurrent samples. Stop on error, launch/config change, navigation or explicit stop. Latest snapshot only, in memory, no history or telemetry. No sample is not proof of safety.
 - Acceptance: deterministic process-table, descendant and socket classification tests, then full CI and physical Mac tests (Gemini/ChatGPT/Antigravity). No signed extension or transparent interception in this round.
+
+## Internal preview 0.2.0-preview.1
+- Retain schema 1, bundle identifier and original launch modes. Align package, Rust and Tauri versions; no migration or automatic updates.
+- Use loopback-only TLS origin and fake HTTP CONNECT/SOCKS5 proxies with ephemeral test CA; verify successful trace, refused connection, stalled handshake and explicit no-direct-fallback behavior. Never disable TLS validation or change the production endpoint.
+- Build only an opt-in Apple Silicon Actions artifact (DMG, app ZIP, SHA256SUMS and provenance); no public Release, tag or main merge. Validate version, architectures and disk image; physical smoke tests remain required.

@@ -150,7 +150,7 @@ export default function App() {
       <nav><NavItem icon={CircleHelp} label={t("nav.about")} active={view === "about"} onClick={() => { setView("about"); setQuery(""); }}/></nav>
       <div className="sidebar-bottom">
         <div className="sidebar-callout"><div className="flex items-center gap-2 font-semibold text-[var(--foreground)]"><ShieldCheck size={15} className="text-[var(--primary)]"/> {t("privacy.title")}</div><p className="mt-2 text-[11px] leading-[1.65] text-[var(--soft-foreground)]">{t("privacy.detail")}</p></div>
-        <div className="sidebar-footer"><span className="flex size-7 items-center justify-center rounded-lg bg-[var(--primary-subtle)] text-[var(--primary)]"><Command size={13}/></span><span>LaunchAnything <span className="text-[var(--faint-foreground)]">v0.1</span></span></div>
+        <div className="sidebar-footer"><span className="flex size-7 items-center justify-center rounded-lg bg-[var(--primary-subtle)] text-[var(--primary)]"><Command size={13}/></span><span>LaunchAnything <span className="text-[var(--faint-foreground)]">v0.2.0-preview.1</span></span></div>
       </div>
     </aside>
 
