@@ -13,6 +13,9 @@ function stub({arch="arm64",swift=false}={}){
    uname:'if [ "$1" = -s ]; then echo Darwin; else echo '+arch+'; fi',
    xcrun:swift?'echo /Library/Developer/CommandLineTools/usr/bin/swiftc':'exit 1',
    "xcode-select":'echo APPLE_SYSTEM_PROMPT >&2',
+   node:'echo 22',
+   cargo:'echo cargo-stub',
+   rustc:'echo rustc-stub',
    curl:'echo SHOULD_NOT_FETCH >&2; exit 99'
  })) writeFileSync(resolve(dir,"bin",name),"#!/bin/sh\n"+body+"\n",{mode:0o755});
  return {dir,env:{...process.env,HOME:resolve(dir,"home"),PATH:resolve(dir,"bin")+":"+process.env.PATH}};
@@ -26,9 +29,9 @@ describe("Agent macOS installer contract",()=>{
  it("returns a parseable read-only readiness JSON",()=>{
    const s=stub();try {
      const r=run(["--check","--json"],s.env);
-     assert.equal(r.status,0,r.stderr);const j=JSON.parse(r.stdout);
+     assert.ifError(r.error);assert.equal(r.status,0,r.stderr);const j=JSON.parse(r.stdout);
      assert.equal(j.platform,"Darwin");assert.equal(j.architecture,"arm64");
-     assert.equal(j.supported,true);assert.equal(j.needsUserAction,true);
+     assert.equal(j.supported,true);assert.equal(j.needsUserAction,true);assert.equal(j.nodeReady,true);assert.equal(j.rustReady,true);
    } finally {rmSync(s.dir,{force:true,recursive:true});}
  });
  it("stops safely before downloads when Apple CLT needs user confirmation",()=>{
